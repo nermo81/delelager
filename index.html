@@ -169,6 +169,7 @@ $('form').onsubmit=()=>{
   for(const k of KOL)p[k]=k==='Bestill'?f[k].checked:k==='Antall'?Number(f[k].value):k==='Kjøp antall'?(f[k].value===''?null:Number(f[k].value)):f[k].value.trim();
   endre(d=>{const i=d.deler.findIndex(x=>x.id===p.id);i<0?d.deler.push(p):d.deler[i]=p});
 };
+const klar=fn=>()=>data?fn():say('Koble til under Innstillinger først.');
 const med=fn=>klar(()=>{const p=data.deler.find(p=>p.id===valgt);p?fn(p):say('Klikk på en del i listen først.')});
 $('rediger').onclick=med(åpne);
 $('slettvalgt').onclick=med(p=>{if(confirm('Slette '+(p.Tekst||'delen')+'?'))endre(d=>{d.deler=d.deler.filter(x=>x.id!==p.id)})});
@@ -200,7 +201,6 @@ function linjer(){
       if(a!==null){const side=a.trim().replace(/^https?:\/\//,'').replace(/\/+$/,'');endre(d=>d.nettsider[v]=side)}};r.append(' ',w)}
     return r}));
 }
-const klar=fn=>()=>data?fn():say('Koble til under Innstillinger først.');
 $('lvalg').append(...LK.map(k=>new Option(k)));
 $('lvalg').onchange=linjer;
 $('lister').onclick=klar(()=>{linjer();$('ldlg').showModal()});
