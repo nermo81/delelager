@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delelager</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:#1f2430;font:15px/1.4 system-ui,sans-serif}
+header{background:#eaf0f6;padding:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start}
+input,select,button,summary,textarea{font:inherit;color:#1f2430;border:1px solid #a9c1d9;border-radius:6px;padding:7px 10px;background:#fff}
+button,summary{background:#c7d7e8;cursor:pointer}
+#q{flex:1 1 220px}
+details{position:relative}
+details div{position:absolute;z-index:2;background:#fff;border:1px solid #a9c1d9;padding:8px;max-height:300px;overflow:auto;width:230px}
+details label{display:block}
+#msg{padding:4px 10px;color:#4f6d96}
+table{width:100%;border-collapse:collapse}
+th{background:#c7d7e8;text-align:left;cursor:pointer}
+th,td{padding:7px 6px;border-bottom:1px solid #dce3ea}
+.c{text-align:center}
+.i{display:inline-block;width:18px;border-radius:9px;color:#fff;font-weight:700;margin-right:5px;text-align:center}
+input[type=checkbox]{width:20px;height:20px}
+dialog{width:min(480px,95vw);border:1px solid #a9c1d9;border-radius:8px}
+dialog label{display:block;margin-bottom:6px}
+dialog label>*{width:100%}
+#print{display:none}
+@media(max-width:800px){
+thead{display:none}
+tr{display:block;border-bottom:3px solid #c7d7e8;padding:6px}
+td{display:flex;justify-content:space-between;gap:10px;border:0;padding:2px 6px}
+td::before{content:attr(data-l);color:#5b7389}
+}
+@media print{
+body>*{display:none}
+body>#print{display:block}
+#print td,#print th{display:table-cell;font-size:11px;cursor:auto}
+#print td::before{content:none}
+#print tr{display:table-row}
+#print thead{display:table-header-group}
+}
+</style>
+</head>
+<body>
+<header>
+<input id="q" type="search" placeholder="Søk i lageret">
+<button id="ny">Ny del</button><button id="lister">Lister</button><button id="oppdater">Oppdater</button><button id="oppsett">Innstillinger</button>
+<span id="filtre" style="display:contents"></span>
+<button id="null">Nullstill</button><button id="pdf">Innkjøpsliste (PDF)</button><button id="fjern">Fjern innkjøp</button>
+</header>
+<div id="msg" role="status"></div>
+<table><thead><tr id="hode"></tr></thead><tbody id="rader"></tbody></table>
+<dialog id="dlg"><form method="dialog" id="form"><div id="felt"></div>
+<button value="ok">Lagre</button> <button type="button" id="sok">Søk på nett</button> <button type="button" id="slett">Slett</button> <button type="button" id="lukk">Lukk</button></form></dialog>
+<dialog id="ldlg"><select id="lvalg"></select> <button id="lny">Legg til</button> <button id="llukk">Lukk</button><div id="linjer"></div></dialog>
+<div id="print"></div>
+<script>
+const KOL=['Modell','Delenr','Kategori','Tekst','Notat','Antall','Lokasjon','Merket','Delestatus','Bestill','Kjøp antall'];
+const LK=['Modell','Kategori','Lokasjon','Delestatus'];
+const $=id=>document.getElementById(id);
+const el=(t,txt)=>{const e=document.createElement(t);if(txt!=null)e.textContent=txt;return e};
+const say=t=>$('msg').textContent=t;
+const nat=(a,b)=>String(a??'').localeCompare(String(b??''),'nb',{numeric:true});
+let data=null,cfg=null,sort=null,rediger=null,pending=0,chain=Promise.resolve();
+const valg=Object.fromEntries(LK.map(k=>[k,new Set()]));
+
+async function api(path,opt={}){
+  return fetch('https://api.github.com/repos/'+cfg.repo+path,{...opt,cache:'no-store',headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+cfg.token}});
+}
+async function les(){
+  const r=await api('/contents/delelager.json');
+  if(!r.ok)throw new Error(r.status===404?'Fant ikke delelager.json i datarepoet':'GitHub svarte '+r.status);
+  const j=await r.json();
+  const d=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\s/g,'')),c=>c.charCodeAt(0))).replace(/^\uFEFF/,''));
+  if(!d.lister||!Array.isArray(d.deler))throw new Error('Datafilen har feil format');
+  d.deler.forEach((p,i)=>p.id??='i'+i);
+  d.nettsider??={};
+  return{d,sha:j.sha};
+}
+// Gjør endringen på skjermen, og deretter på nyeste utgave på GitHub
+function endre(fn){
+  fn(data);tegnAlt();pending++;say('Lagrer …');
+  chain=chain.then(async()=>{
+    for(let i=0;;i++){
+      const{d,sha}=await les();fn(d);
+      let bin='';for(const b of new TextEncoder().encode(JSON.stringify(d)))bin+=String.fromCharCode(b);
+      const r=await api('/contents/delelager.json',{method:'PUT',body:JSON.stringify({message:'Oppdater delelager',content:btoa(bin),sha})});
+      if(r.ok){if(!--pending){data=d;say('Lagret.');tegnAlt()}return}
+      if(r.status!==409||i>1)throw new Error('GitHub svarte '+r.status);
+    }
+  }).catch(e=>{pending--;say('IKKE LAGRET: '+e.message+'. Trykk Oppdater og prøv igjen.')});
+}
+async function koble(){
+  say('Henter …');
+  try{
+    const r=await api('');
+    if(!r.ok)throw new Error('Fant ikke repoet, eller nøkkelen gir ikke tilgang');
+    if(!(await r.json()).private)throw new Error('Datarepoet må være privat');
+    await chain;data=(await les()).d;say(data.deler.length+' deler hentet.');tegnAlt();
+  }catch(e){data=null;$('rader').replaceChildren();say(e.message)}
+}
+function oppsett(){
+  const repo=prompt('Privat datarepo (brukernavn/repo)',cfg?.repo||'');if(!repo)return;
+  const token=prompt('Tilgangsnøkkel (fine-grained token)');if(!token)return;
+  cfg={repo:repo.trim(),token:token.trim()};
+  try{localStorage.setItem('delelager',JSON.stringify(cfg))}catch(e){}
+  koble();
+}
+const liste=k=>[...new Set([...data.lister[k],...data.deler.map(p=>p[k])])].filter(Boolean).sort(nat);
+function filtre(){
+  const åpen=$('filtre').querySelector('[open]')?.dataset.k;
+  $('filtre').replaceChildren(...LK.map(k=>{
+    const d=el('details'),boks=el('div');d.dataset.k=k;d.open=k===åpen;
+    const s=el('summary',k+(valg[k].size?' ('+valg[k].size+')':''));
+    for(const v of liste(k)){
+      const l=el('label'),c=el('input');c.type='checkbox';c.checked=valg[k].has(v);
+      c.onchange=()=>{c.checked?valg[k].add(v):valg[k].delete(v);s.textContent=k+(valg[k].size?' ('+valg[k].size+')':'');tabell()};
+      l.append(c,' '+v);boks.append(l);
+    }
+    d.append(s,boks);return d}));
+}
+function tabell(){
+  const q=$('q').value.toLowerCase();
+  let vis=data.deler.filter(p=>KOL.some(k=>String(p[k]??'').toLowerCase().includes(q))&&LK.every(k=>!valg[k].size||valg[k].has(p[k])));
+  if(sort)vis.sort((a,b)=>nat(a[sort.k],b[sort.k])*sort.r);
+  $('rader').replaceChildren(...vis.map(p=>{
+    const tr=el('tr');
+    for(const k of KOL){
+      const td=el('td');td.dataset.l=k;
+      if(k==='Bestill'){
+        const c=el('input');c.type='checkbox';c.checked=!!p.Bestill;
+        c.onclick=e=>e.stopPropagation();
+        c.onchange=()=>{const på=c.checked;endre(d=>{const x=d.deler.find(x=>x.id===p.id);if(x)x.Bestill=på})};
+        td.append(c);
+      }else if(k==='Antall'){
+        const i=el('span',p.Antall>1?'✓':p.Antall==1?'!':'✕');i.className='i';
+        i.style.background=p.Antall>1?'#5aa06e':p.Antall==1?'#e1af32':'#cd5a5a';
+        const s=el('span');s.append(i,String(p.Antall));td.append(s);
+      }else td.append(el('span',k==='Delestatus'&&p.Antall==0?'':p[k]??''));
+      if(['Antall','Lokasjon','Kjøp antall'].includes(k))td.className='c';
+      tr.append(td);
+    }
+    tr.onclick=()=>åpne(p);return tr}));
+}
+function tegnAlt(){filtre();tabell()}
+function åpne(p){
+  rediger=p;
+  $('felt').replaceChildren(...KOL.map(k=>{
+    const l=el('label',k);let f;
+    if(LK.includes(k)){f=el('select');for(const v of ['',...liste(k)])f.append(new Option(v,v))}
+    else{f=el('input');if(k==='Antall'||k==='Kjøp antall'){f.type='number';f.min=0}if(k==='Bestill')f.type='checkbox'}
+    f.name=k;
+    if(k==='Bestill')f.checked=!!p?.Bestill;else f.value=p?.[k]??(k==='Antall'?1:'');
+    l.append(f);return l}));
+  $('slett').hidden=$('sok').hidden=!p;$('dlg').showModal();
+}
+$('form').onsubmit=()=>{
+  const f=$('form').elements,p={id:rediger?.id??crypto.randomUUID()};
+  for(const k of KOL)p[k]=k==='Bestill'?f[k].checked:k==='Antall'?Number(f[k].value):k==='Kjøp antall'?(f[k].value===''?null:Number(f[k].value)):f[k].value.trim();
+  endre(d=>{const i=d.deler.findIndex(x=>x.id===p.id);i<0?d.deler.push(p):d.deler[i]=p});
+};
+$('slett').onclick=()=>{if(!confirm('Slette delen?'))return;const id=rediger.id;$('dlg').close();endre(d=>{d.deler=d.deler.filter(x=>x.id!==id)})};
+$('sok').onclick=()=>{
+  const p=rediger,m=p.Modell||'',hva=p.Delenr?'"'+p.Delenr+'"':p.Tekst;
+  const side=data.nettsider[m]||(/goblin/i.test(m)?'goblin-helicopter.com':m.startsWith('OS ')?'os-engines.co.jp':'');
+  const g=s=>'https://www.google.com/search?q='+encodeURIComponent(s);
+  const lenker=[['Google',g((m==='Generell'?'':m+' ')+hva)]];
+  if(side)lenker.unshift(['Offisiell side',g('site:'+side+' '+hva)]);
+  $('form').querySelectorAll('a').forEach(a=>a.remove());
+  for(const[t,u]of lenker){const a=el('a',t+' ↗ ');a.href=u;a.target='_blank';a.rel='noopener';$('form').append(a)}
+};
+function linjer(){
+  const k=$('lvalg').value;
+  $('linjer').replaceChildren(...liste(k).map(v=>{
+    const r=el('p',v+' '),n=el('button','Endre navn'),s=el('button','Slett');
+    const bytt=ny=>{endre(d=>{
+      d.lister[k]=[...new Set(d.lister[k].map(x=>x===v?ny:x).filter(Boolean))];
+      d.deler.forEach(p=>{if(p[k]===v)p[k]=ny});
+      if(k==='Modell'&&ny&&d.nettsider[v])d.nettsider[ny]=d.nettsider[v];
+    });valg[k].delete(v);tegnAlt();linjer()};
+    n.onclick=()=>{const ny=prompt('Nytt navn',v)?.trim();if(ny&&ny!==v)bytt(ny)};
+    s.onclick=()=>{if(confirm('Slette «'+v+'»? Feltet tømmes på deler som bruker det.'))bytt('')};
+    r.append(n,' ',s);return r}));
+}
+const klar=fn=>()=>data?fn():say('Koble til under Innstillinger først.');
+$('lvalg').append(...LK.map(k=>new Option(k)));
+$('lvalg').onchange=linjer;
+$('lister').onclick=klar(()=>{linjer();$('ldlg').showModal()});
+$('lny').onclick=()=>{const k=$('lvalg').value,v=prompt('Nytt valg i '+k)?.trim();if(v){endre(d=>{if(!d.lister[k].includes(v))d.lister[k].push(v)});linjer()}};
+$('llukk').onclick=()=>$('ldlg').close();
+$('lukk').onclick=()=>$('dlg').close();
+$('ny').onclick=klar(()=>åpne(null));
+$('q').oninput=()=>data&&tabell();
+$('null').onclick=klar(()=>{$('q').value='';sort=null;LK.forEach(k=>valg[k].clear());tegnAlt()});
+$('fjern').onclick=klar(()=>{if(confirm('Fjerne alle kryss og tømme Kjøp antall?'))endre(d=>d.deler.forEach(p=>{p.Bestill=false;p['Kjøp antall']=null}))});
+$('pdf').onclick=klar(()=>{
+  const v=data.deler.filter(p=>p.Bestill);if(!v.length)return say('Ingen deler er krysset av.');
+  const kol=['Modell','Delenr','Kategori','Tekst','Lokasjon','Merket','Notat','Kjøp antall'];
+  const t=el('table'),h=t.createTHead().insertRow(),b=t.createTBody();
+  kol.forEach(k=>h.append(el('th',k==='Kjøp antall'?'Antall å kjøpe':k)));
+  v.forEach(p=>{const r=b.insertRow();kol.forEach(k=>r.insertCell().textContent=p[k]??'')});
+  $('print').replaceChildren(el('h1','Innkjøpsliste'),el('p',new Date().toLocaleDateString('nb-NO')),t);
+  print();
+});
+for(const k of KOL){const th=el('th',k);th.onclick=klar(()=>{sort={k,r:sort?.k===k?-sort.r:1};tabell()});$('hode').append(th)}
+$('oppsett').onclick=oppsett;
+$('oppdater').onclick=()=>cfg?koble():oppsett();
+try{cfg=JSON.parse(localStorage.getItem('delelager'))}catch(e){}
+cfg?koble():say('Trykk Innstillinger for å koble til datarepoet.');
+</script>
+</body>
+</html>
