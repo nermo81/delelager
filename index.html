@@ -55,9 +55,14 @@ body>#print{display:block}
 <button id="null">Nullstill</button><button id="pdf" style="margin-left:auto">Innkjøpsliste (PDF)</button><button id="fjern">Fjern innkjøp</button>
 </header>
 <div id="msg" role="status"></div>
+<small style="display:block;padding:0 10px;color:#5b7389">Versjon 10</small>
+<script>addEventListener('error',e=>{document.getElementById('msg').textContent='Feil (versjon 10): '+e.message});</script>
 <table><thead><tr id="hode"></tr></thead><tbody id="rader"></tbody></table>
 <dialog id="dlg"><form method="dialog" id="form"><div id="felt"></div>
 <button value="ok">Lagre</button> <button type="button" id="lukk">Lukk</button></form></dialog>
+<dialog id="odlg"><label>Privat datarepo (brukernavn/repo)<input id="orepo" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+<label>Tilgangsnøkkel<input id="otoken" type="password" autocomplete="off"></label>
+<button id="olagre">Koble til</button> <button id="oavbryt">Avbryt</button></dialog>
 <dialog id="sdlg"><p id="slenker"></p><button id="slukk">Lukk</button></dialog>
 <dialog id="ldlg"><select id="lvalg"></select> <button id="lny">Legg til</button> <button id="llukk">Lukk</button><div id="linjer"></div></dialog>
 <div id="print"></div>
@@ -81,8 +86,8 @@ async function les(){
   const j=await r.json();
   const d=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\s/g,'')),c=>c.charCodeAt(0))).replace(/^\uFEFF/,''));
   if(!d.lister||!Array.isArray(d.deler))throw new Error('Datafilen har feil format');
-  d.deler.forEach((p,i)=>p.id??='i'+i);
-  d.nettsider??={};
+  d.deler.forEach((p,i)=>{if(!p.id)p.id='i'+i});
+  if(!d.nettsider)d.nettsider={};
   return{d,sha:j.sha};
 }
 // Gjør endringen på skjermen, og deretter på nyeste utgave på GitHub
@@ -107,13 +112,15 @@ async function koble(){
     await chain;data=(await les()).d;say(data.deler.length+' deler hentet.');tegnAlt();
   }catch(e){data=null;$('rader').replaceChildren();say(e.message)}
 }
-function oppsett(){
-  const repo=prompt('Privat datarepo (brukernavn/repo)',cfg?.repo||'');if(!repo)return;
-  const token=prompt('Tilgangsnøkkel (fine-grained token)');if(!token)return;
-  cfg={repo:repo.trim(),token:token.trim()};
+function oppsett(){$('orepo').value=cfg?cfg.repo:'';$('otoken').value='';$('odlg').showModal()}
+$('oavbryt').onclick=()=>$('odlg').close();
+$('olagre').onclick=()=>{
+  const repo=$('orepo').value.trim().replace(/^https:\/\/github\.com\//,'').replace(/\/+$/,''),token=$('otoken').value.trim()||(cfg?cfg.token:'');
+  if(!repo||!token)return;
+  cfg={repo,token};
   try{localStorage.setItem('delelager',JSON.stringify(cfg))}catch(e){}
-  koble();
-}
+  $('odlg').close();koble();
+};
 const liste=k=>[...new Set([...data.lister[k],...data.deler.map(p=>p[k])])].filter(Boolean).sort(nat);
 function filtre(){
   const åpen=$('filtre').querySelector('[open]')?.dataset.k;
@@ -165,7 +172,7 @@ function åpne(p){
   $('dlg').showModal();
 }
 $('form').onsubmit=()=>{
-  const f=$('form').elements,p={id:rediger?.id??crypto.randomUUID()};
+  const f=$('form').elements,p={id:rediger?rediger.id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,8)};
   for(const k of KOL)p[k]=k==='Bestill'?f[k].checked:k==='Antall'?Number(f[k].value):k==='Kjøp antall'?(f[k].value===''?null:Number(f[k].value)):f[k].value.trim();
   endre(d=>{const i=d.deler.findIndex(x=>x.id===p.id);i<0?d.deler.push(p):d.deler[i]=p});
 };
